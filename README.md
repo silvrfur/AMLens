@@ -1,143 +1,215 @@
 # AMLens
 
-AI-assisted review workspace for transaction-monitoring alerts.
+**AMLens** is an AI-assisted workspace for reviewing transaction-monitoring alerts. It combines rule-based transaction findings with an investigation workflow that gathers transaction context and AML guidance, drafts a report, and checks it before an analyst reviews it.
 
-## Documentation
+> **Important:** AMLens is a development/demo project, not a production-ready AML compliance system. Alerts and AI-generated reports are review aids, not findings of wrongdoing or substitutes for an investigator’s judgment.
 
-The full documentation lives in [`docs/`](docs/index.md) and builds into a searchable site:
+## What it does
 
-| Guide | For | Start here |
-|---|---|---|
-| **User guide** | Analysts using the application | [docs/user-guide](docs/user-guide/index.md) |
-| **Developer guide** | Engineers building, testing, deploying and operating AMLens | [docs/developer-guide](docs/developer-guide/index.md) |
-| **Reference** | Technology stack, terminology, release notes | [docs/reference](docs/reference/technology-stack.md) |
+- Accepts transaction CSV files and validates rows against the expected schema.
+- Generates review alerts for patterns such as high-value payments, repeated account pairs, and rapid movement candidates.
+- Tokenizes account identifiers before they are used downstream.
+- Lets analysts review alerts and account transaction history.
+- Runs a LangGraph investigation workflow that analyzes transaction context, retrieves AML guidance, identifies evidence and information gaps, drafts a report, and verifies the report.
+- Lets analysts record decisions and review an investigation’s audit trail.
+- Supports AML guidance retrieval using Azure AI Search or a local FAISS index.
 
-Preview the documentation site locally:
+## How it works
 
-```powershell
-python -m venv .venv-docs
-.venv-docs\Scripts\python -m pip install -r docs\requirements.txt
-.venv-docs\Scripts\mkdocs serve      # http://127.0.0.1:8000
+```text
+Analyst
+  │
+  ▼
+Next.js frontend ── server-side proxy ──► FastAPI backend
+                                             │
+                            ┌────────────────┼─────────────────┐
+                            ▼                ▼                 ▼
+                       PostgreSQL      LangGraph agents   RAG service
+                                                            │
+                                                Azure AI Search or FAISS
 ```
+
+The backend validates uploaded data, stores transactions and alerts in PostgreSQL, and calls the investigation agents. The agents gather context through the backend and guidance through the RAG service. Investigation reports are drafts that require human review.
 
 ## Repository layout
 
-Four parts, one per team member:
+| Directory | Purpose |
+|---|---|
+| `frontend/` | Next.js analyst workspace |
+| `backend/` | FastAPI API, CSV ingestion, alert generation, PostgreSQL models, and migrations |
+| `agents/` | LangGraph investigation workflow and supporting services; runs with the backend |
+| `RAG/` | FastAPI AML guidance retrieval service; supports Azure AI Search and local FAISS |
+| `docs/` | User, developer, deployment, and reference documentation |
+| `deploy/` and `infra/` | Deployment assets and infrastructure definitions |
 
-| Folder | What it is | Port |
-|---|---|---|
-| `backend/` | FastAPI + PostgreSQL: uploads, alerts, investigations, decisions, audit | 8000 |
-| `agents/` | LangGraph investigation agents (imported by the backend, not a server) | - |
-| `RAG/` | AML guidance retrieval (Azure AI Search, or local FAISS) | 8001 |
-| `frontend/` | Next.js analyst workspace | 3000 |
+## Technology stack
 
-## Running the full stack (Windows PowerShell)
+- **Frontend:** Next.js, React, TypeScript, Tailwind CSS
+- **Backend:** Python, FastAPI, SQLAlchemy, Alembic
+- **Database:** PostgreSQL; SQLite is also used for local agent runtime and tests
+- **Investigation workflow:** LangGraph
+- **Guidance retrieval:** Azure AI Search or FAISS with Sentence Transformers
+- **AI integrations:** Azure OpenAI; mock providers are available for local development
+- **Docs:** MkDocs Material
+- **Deployment:** Docker Compose and Azure deployment assets
 
-You need Docker Desktop, Python 3.11+, Node.js 18+ and Git.
-Every block below starts from the repository root.
+## Run locally on Windows
 
-### One-time setup
+The developer guide has fuller setup and configuration details in [`docs/developer-guide/getting-started/`](docs/developer-guide/getting-started/). The steps below describe a local development setup using PowerShell.
+
+### Prerequisites
+
+- Git
+- Python 3.11 or newer
+- Node.js 18 or newer
+- Docker Desktop
+
+### 1. Get the code and start PostgreSQL
 
 ```powershell
 git clone https://github.com/silvrfur/AMLens.git
 cd AMLens
 
-# Database (PostgreSQL 16 on 127.0.0.1:5433)
-cd backend; docker compose up -d; cd ..
-
-# Backend + agents share one environment at the repo root
-python -m venv .venv
-.venv\Scripts\python -m pip install -r backend\requirements.txt -r agents\requirements.txt
-
-# RAG has its own environment (it needs sentence-transformers / faiss)
-python -m venv RAG\.venv
-RAG\.venv\Scripts\python -m pip install -r RAG\requirements.txt
-
-# Frontend
-cd frontend; npx pnpm install; cd ..
+cd backend
+docker compose up -d
+cd ..
 ```
 
-### Settings files (never commit these)
+This starts the local PostgreSQL database on port `5433`.
 
-| File | Start from | Must set |
-|---|---|---|
-| `backend\.env` | `backend\.env.example` | `TOKEN_SECRET` (shared team value). Live AI: `USE_MOCK_LLM=false`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_KEY`. Live guidance: `USE_MOCK_RAG=false`, `RAG_SERVICE_URL=http://127.0.0.1:8001`. Browser access: `AML_CORS_ORIGINS=http://localhost:3000` |
-| `RAG\.env` | `RAG\.env.example` | `RAG_BACKEND=azure`, the `AZURE_SEARCH_*` and `AZURE_OPENAI_*` values, `RAG_CORS_ORIGINS=http://localhost:3000` |
-| `frontend\.env.local` | (new file) | `NEXT_PUBLIC_USE_MOCKS=false`, `AMLENS_BACKEND_URL=http://127.0.0.1:8000`, `AMLENS_RAG_URL=http://127.0.0.1:8001` |
+### 2. Install backend and agent dependencies
 
-Without `frontend\.env.local` the frontend shows built-in mock data and calls no service.
-The browser calls the frontend's own `/api/backend/*` and `/api/rag/*` routes, which forward
-to `AMLENS_BACKEND_URL` / `AMLENS_RAG_URL` server-side (so no CORS settings are needed).
-Restart `pnpm dev` after changing `.env.local`.
-Ask the team for the Azure keys and `TOKEN_SECRET`; they are shared privately, never in git.
+From the repository root:
 
-Then create the tables and load the sample data (first time only):
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r backend\requirements.txt -r agents\requirements.txt
+```
+
+Copy the backend settings template and set a private tokenization secret:
+
+```powershell
+Copy-Item backend\.env.example backend\.env
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Put the generated value in `backend\.env` as `TOKEN_SECRET`. Do not commit `.env` files or share secrets publicly. The template uses mock LLM and RAG settings by default, so Azure credentials are not required for a mock-based local run.
+
+### 3. Create the database tables
+
+From the repository root, run:
 
 ```powershell
 $env:PYTHONPATH = (Get-Location).Path
 cd backend
 ..\.venv\Scripts\alembic upgrade head
-..\.venv\Scripts\python scripts\migrate_sqlite_to_postgres.py
 cd ..
 ```
 
-### Start everything (three terminals)
+### 4. Install and configure the frontend
 
 ```powershell
-# Terminal 1 - RAG service
-cd RAG
-.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+cd frontend
+corepack enable
+pnpm install
 ```
 
+Create `frontend\.env.local` with:
+
+```env
+NEXT_PUBLIC_USE_MOCKS=false
+AMLENS_BACKEND_URL=http://127.0.0.1:8000
+AMLENS_RAG_URL=http://127.0.0.1:8001
+```
+
+Then return to the repository root:
+
 ```powershell
-# Terminal 2 - backend (PYTHONPATH lets it import the agents package)
+cd ..
+```
+
+### 5. Start the services
+
+Start the backend in one PowerShell window:
+
+```powershell
 $env:PYTHONPATH = (Get-Location).Path
 cd backend
-docker compose up -d
-..\.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+..\.venv\Scripts\python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
+
+Start the frontend in a second window:
 
 ```powershell
-# Terminal 3 - frontend
-cd frontend
-npx pnpm dev
+cd C:\path\to\AMLens\frontend
+pnpm dev
 ```
 
-Open http://localhost:3000. Settings > Service health should show the backend, agent and
-RAG service as healthy, and the task queue as "not applicable" (runs execute in-process).
+Open **http://localhost:3000**.
 
-### Before a demo
+The backend API documentation is available at **http://127.0.0.1:8000/docs**.
 
-- Click through every page once: the dev server compiles each page on its first visit.
-- If Azure is unreachable, set `USE_MOCK_RAG=true` (and/or `USE_MOCK_LLM=true`) in
-  `backend\.env` and restart the backend; investigations then use offline fixtures.
+### Optional: use the RAG service
 
-### Tests
+The backend uses mock guidance retrieval by default. To run the RAG service, install its dependencies, configure `RAG\.env` with the selected search backend’s settings, and set `USE_MOCK_RAG=false` and `RAG_SERVICE_URL=http://127.0.0.1:8001` in `backend\.env`. Then start it in another PowerShell window:
+
+```powershell
+cd C:\path\to\AMLens\RAG
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
+.\.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+```
+
+The local FAISS mode may download its embedding model the first time it runs. Azure AI Search mode requires Azure configuration.
+
+## Sample data
+
+Example transaction CSVs are in [`backend/examples/`](backend/examples/). Use them to try the upload flow. Uploads are limited by the backend, and the CSV must use the expected transaction columns; see [`backend/app/services/validation.py`](backend/app/services/validation.py) for validation rules.
+
+The backend does not persist the original uploaded CSV or its ground-truth labels. Avoid uploading direct customer identifiers.
+
+## Tests
+
+From the repository root:
 
 ```powershell
 $env:PYTHONPATH = (Get-Location).Path
-.venv\Scripts\python -m pytest agents\tests -q              # agents
-cd backend; ..\.venv\Scripts\python -m pytest -q; cd ..     # backend (needs the Docker database)
-cd frontend; npx tsc --noEmit; cd ..                        # frontend type-check
+.\.venv\Scripts\python -m pytest agents\tests -q
+
+cd backend
+..\.venv\Scripts\python -m pytest -q
+cd ..
+
+cd frontend
+pnpm exec tsc --noEmit
+cd ..
 ```
 
-Backend tests always use the mock LLM and mock RAG, so they never call Azure.
+Backend tests that use the database require the local PostgreSQL service.
 
-### Production-like run (Docker images)
+## Documentation
 
-Builds the three deployable images and runs them wired as in Azure: only the frontend
-is published (http://localhost:3100); backend and RAG are reachable only by it, agent
-runs are stored in PostgreSQL, and the backend accepts only proxied calls.
+The documentation source is in [`docs/`](docs/index.md). To preview the documentation site:
 
 ```powershell
-cd backend; docker compose up -d; cd ..    # the dev database holds the data
-docker compose up --build
+python -m venv .venv-docs
+.\.venv-docs\Scripts\python -m pip install -r docs\requirements.txt
+.\.venv-docs\Scripts\mkdocs serve
 ```
 
-## Deploying
+Open **http://127.0.0.1:8000**. Build the static documentation site with:
 
-The live deployment runs on Azure Kubernetes Service: see the
-[deployment guide](docs/developer-guide/deployment/index.md) and `DEPLOY.md`
-(which also contains the Azure Container Apps design for an unrestricted subscription).
+```powershell
+.\.venv-docs\Scripts\mkdocs build
+```
 
-See `backend/README.md` and `RAG/README.md` for details on each service.
+## Deployment
+
+For the production-like local Docker setup and Azure deployment information, see [`DEPLOY.md`](DEPLOY.md) and the [developer deployment guide](docs/developer-guide/deployment/index.md).
+
+## Security and responsible use
+
+- Treat alerts and generated reports as investigation support, not automated conclusions.
+- Have a qualified analyst review evidence and decisions.
+- Do not upload unmasked customer identifiers or real sensitive data into an unapproved environment.
+- Keep secrets in local or managed secret stores; never commit them to the repository.
